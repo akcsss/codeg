@@ -32,12 +32,12 @@ jobs:
       - name: Emit the root crate's unoptimized IR
         working-directory: src-tauri
         run: |
-          cargo rustc --release -p codeg --lib --features tauri/custom-protocol $DA -- --emit=llvm-ir -Cno-prepopulate-passes -Cpasses=name-anon-globals -Ccodegen-units=1
-          ls -la target/release/deps/*.ll
+          cargo rustc --release -p codeg --lib --features tauri/custom-protocol $DA -- --emit=llvm-ir -Cno-prepopulate-passes -Cpasses=name-anon-globals -Ccodegen-units=1 -o "$RUNNER_TEMP/root.ll"
+          ls -la "$RUNNER_TEMP"/*.ll || find target "$RUNNER_TEMP" -name '*.ll' | head
       - name: Analyze
         working-directory: src-tauri
         run: |
-          python3 ../.github/probe/analyze_ir.py "$(ls -t target/release/deps/codeg_lib-*.ll | head -1)" "$GITHUB_WORKSPACE/entries.tsv"
+          python3 ../.github/probe/analyze_ir.py "$(ls -t "$RUNNER_TEMP"/*.ll | head -1)" "$GITHUB_WORKSPACE/entries.tsv"
           head -80 "$GITHUB_WORKSPACE/entries.tsv" | cut -c1-400
       - name: Upload
         if: always()
