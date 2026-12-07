@@ -60,7 +60,15 @@ def demangle(s):
         return p.replace('..', '::')
     return '::'.join(un(p) for p in parts)
 
-dm = {d: demangle(d) for d in defs}
+import subprocess
+names = list(defs)
+try:
+    res = subprocess.run(['rustfilt'], input='\n'.join(names) + '\n', capture_output=True, text=True, check=True)
+    outn = res.stdout.split('\n')
+    dm = {d: outn[i] for i, d in enumerate(names)}
+except Exception as e:
+    print('rustfilt failed, legacy-only demangling:', e)
+    dm = {d: demangle(d) for d in defs}
 v0 = sum(1 for d in defs if d.startswith('_R'))
 UP = re.compile(r'^<?(?:&(?:mut )?)?(codeg_(?:core|acp|work|harness|personal_agent|db_schema|protocol|base|history))::')
 ROOT = re.compile(r'^<?(?:&(?:mut )?)?codeg_lib::')
@@ -96,7 +104,7 @@ for x, e in owner.items():
     attr[e] += defs.get(x, 0)
 
 def fn_of(name):
-    return re.sub(r'(::\{\{closure\}\})+$', '', name)
+    return re.sub(r'(::\{\{closure\}\}|::\{closure#\d+\})+$', '', name)
 by_fn = collections.Counter()
 callers_by_fn = collections.defaultdict(set)
 for e, v in attr.items():
@@ -104,7 +112,7 @@ for e, v in attr.items():
     by_fn[f] += v
     for c in entry_callers[e]:
         cn = dm.get(c, c)
-        callers_by_fn[f].add(re.sub(r'::\{\{closure\}\}.*', '', cn)[:140])
+        callers_by_fn[f].add(re.sub(r'::\{(\{closure\}\}|closure#\d+\}).*', '', cn)[:140])
 
 with open(out, 'w') as o:
     o.write(f'# total IR lines {total}; codeg_lib side (not via upstream entries) {root_side}; '
