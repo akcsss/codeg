@@ -1590,6 +1590,7 @@ dependencies = [
  "which 7.0.3",
  "windows-sys 0.59.0",
  "zip",
+ "zstd 0.13.6",
 ]
 
 [[package]]
@@ -1675,6 +1676,7 @@ dependencies = [
  "codeg-protocol",
  "cron",
  "dirs 6.0.0",
+ "ed25519-dalek",
  "futures",
  "http",
  "iana-time-zone",
@@ -1689,6 +1691,7 @@ dependencies = [
  "reqwest 0.12.28",
  "sea-orm",
  "sea-orm-migration",
+ "semver",
  "serde",
  "serde_json",
  "tauri",
@@ -1807,6 +1810,7 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "codeg-base",
+ "codeg-db-schema",
  "codeg-protocol",
  "dirs 6.0.0",
  "flate2",

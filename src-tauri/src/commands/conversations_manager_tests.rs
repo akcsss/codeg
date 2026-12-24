@@ -194,6 +194,7 @@ async fn fork_session_sibling_remembers_where_the_history_was_recorded() {
         AgentType::ClaudeCode,
         None,
         None,
+        None,
     )
     .await
     .unwrap();

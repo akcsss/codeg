@@ -1,0 +1,136 @@
+# TEMPORARY: rounds on the nd/main branch before it is merged. Everything here
+# is meant to report as many problems as possible in one run; the real gate is
+# test.yml. Removed in the last commit before the merge.
+name: nd check
+
+on:
+  push:
+    branches:
+      - nd/main
+
+env:
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  RUST_BACKTRACE: short
+  APP: "-p codeg -p codeg-core -p codeg-acp -p codeg-work -p codeg-harness -p codeg-personal-agent"
+  REST: "--workspace --exclude codeg --exclude codeg-core --exclude codeg-acp --exclude codeg-work --exclude codeg-harness --exclude codeg-personal-agent --exclude codeg-mobile --exclude tauri-plugin-codeg-native --exclude tauri-plugin-codeg-secrets --features codeg-history/test-utils,codeg-extension/test-utils"
+
+jobs:
+  frontend:
+    runs-on: ubuntu-22.04
+    concurrency:
+      group: nd-check-frontend
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          run_install: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: mkdir -p report
+      - name: Types
+        id: types
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          pnpm exec tsc --noEmit --pretty false | tee report/tsc.txt
+      - name: Unit tests
+        id: tests
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          pnpm test 2>&1 | tee report/vitest.txt
+      - name: Lint, and what --fix would change
+        id: lint
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          status=0
+          pnpm lint . 2>&1 | tee report/eslint.txt || status=$?
+          pnpm lint . --fix > /dev/null 2>&1 || true
+          git diff -- . ':!report' > report/eslint-fix.patch
+          git checkout -- .
+          exit $status
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: frontend
+          path: report
+      - name: Result
+        if: steps.types.outcome != 'success' || steps.tests.outcome != 'success' || steps.lint.outcome != 'success'
+        run: exit 1
+
+  rust:
+    name: rust ${{ matrix.mode }}
+    runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [desktop, server, crates]
+    concurrency:
+      group: nd-check-rust-${{ matrix.mode }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@v4
+      - name: Enlarge swap
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo swapoff -a
+          sudo rm -f /mnt/swapfile /swapfile
+          sudo fallocate -l 16G /swapfile
+          sudo chmod 600 /swapfile
+          sudo mkswap /swapfile
+          sudo swapon /swapfile
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "./src-tauri -> target"
+          shared-key: nd-check-${{ matrix.mode }}
+          cache-on-failure: true
+      - name: Desktop libraries
+        if: matrix.mode == 'desktop'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev
+          mkdir -p out && echo '<!doctype html>' > out/index.html
+      - name: Arguments of this cell
+        run: |
+          mkdir -p report
+          case "${{ matrix.mode }}" in
+            desktop) echo "ARGS=$APP --all-targets --features codeg/test-utils"; echo "TEST=$APP --features codeg/test-utils" ;;
+            server) echo "ARGS=$APP --lib --bins --no-default-features --features codeg/server-bin"; echo "TEST=$APP --lib --bins --no-default-features --features codeg/server-bin" ;;
+            crates) echo "ARGS=$REST --all-targets"; echo "TEST=$REST" ;;
+          esac >> "$GITHUB_ENV"
+      - name: Clippy, all crates
+        id: clippy
+        continue-on-error: true
+        working-directory: src-tauri
+        run: |
+          set -o pipefail
+          cargo clippy $ARGS --keep-going --message-format short -- -D warnings 2>&1 | tee ../report/clippy.txt
+      - name: Tests
+        id: tests
+        continue-on-error: true
+        working-directory: src-tauri
+        env:
+          # Changed snapshots are written beside the old ones and uploaded.
+          INSTA_UPDATE: new
+        run: |
+          set -o pipefail
+          cargo test $TEST --no-fail-fast 2>&1 | tee ../report/test.txt
+      - name: Changed snapshots
+        if: always()
+        run: find src-tauri -name '*.snap.new' -not -path '*/target/*' -print0 | xargs -0 -r cp --parents -t report
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rust-${{ matrix.mode }}
+          path: report
+      - name: Result
+        if: steps.clippy.outcome != 'success' || steps.tests.outcome != 'success'
+        run: exit 1

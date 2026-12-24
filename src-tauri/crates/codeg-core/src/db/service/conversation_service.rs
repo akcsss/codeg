@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
 use chrono::Utc;
+use codeg_protocol::agent::AgentInstanceId;
 use sea_orm::{
     ActiveModelTrait, ActiveValue::NotSet, ColumnTrait, DatabaseConnection, EntityTrait,
     QueryFilter, QueryOrder, QuerySelect, Set,
@@ -30,6 +31,7 @@ pub async fn create(
         None,
         ConversationKind::Regular,
         None,
+        None,
     )
     .await
 }
@@ -37,11 +39,13 @@ pub async fn create(
 /// Mirror of [`create`] for folderless chat-mode conversations: identical row
 /// shape but `kind = 'chat'`, so the sidebar routes the row to its flat "Chat"
 /// section. Callers must pair it with the hidden chat folder created in the
-/// same flow (`create_chat_conversation_core`).
+/// same flow (`create_chat_conversation_core`). Written on the account
+/// `agent_instance` (as [`create_on_instance`]).
 pub async fn create_chat(
     conn: &DatabaseConnection,
     folder_id: i32,
     agent_type: AgentType,
+    agent_instance: Option<&AgentInstanceId>,
     title: Option<String>,
     git_branch: Option<String>,
 ) -> Result<conversation::Model, DbError> {
@@ -54,6 +58,7 @@ pub async fn create_chat(
         None,
         ConversationKind::Chat,
         None,
+        agent_instance,
     )
     .await
 }
@@ -65,11 +70,13 @@ pub async fn create_chat(
 /// list ever sees it as a root row. Always linked: a check of a conversation
 /// that is deleted — before it starts or after — is hidden with it, as the
 /// conversation's asks are (deleting a conversation leaves its children be).
+/// Written on the account `agent_instance` (as [`create_on_instance`]).
 pub async fn create_check(
     conn: &DatabaseConnection,
     checked_conversation_id: i32,
     folder_id: i32,
     agent_type: AgentType,
+    agent_instance: Option<&AgentInstanceId>,
     title: Option<String>,
     git_branch: Option<String>,
 ) -> Result<conversation::Model, DbError> {
@@ -82,17 +89,21 @@ pub async fn create_check(
         None,
         ConversationKind::Check,
         Some(checked_conversation_id),
+        agent_instance,
     )
     .await
 }
 
 /// Mirror of [`create`] for one session segment of the personal agent:
 /// `kind = 'personal'`, so it stays out of the sidebar's lists — the agent has
-/// its own page, and its prompts are written by codeg's engine.
+/// its own page, and its prompts are written by codeg's engine. Written on
+/// the account `agent_instance` its connection runs on (as
+/// [`create_on_instance`]).
 pub async fn create_personal(
     conn: &DatabaseConnection,
     folder_id: i32,
     agent_type: AgentType,
+    agent_instance: Option<&AgentInstanceId>,
     title: Option<String>,
 ) -> Result<conversation::Model, DbError> {
     create_inner(
@@ -104,6 +115,7 @@ pub async fn create_personal(
         None,
         ConversationKind::Personal,
         None,
+        agent_instance,
     )
     .await
 }
@@ -148,13 +160,41 @@ pub async fn create_with_delegation(
     git_branch: Option<String>,
     delegation: Option<crate::acp::delegation::link::DelegationLink>,
 ) -> Result<conversation::Model, DbError> {
+    create_on_instance(
+        conn, folder_id, agent_type, None, title, git_branch, delegation,
+    )
+    .await
+}
+
+/// [`create_with_delegation`] for a conversation started on a known account:
+/// `agent_instance`, one of `agent_type`'s, is written in the insert itself,
+/// so no reader ever sees the row without its account. The default one, like
+/// `None`, is the NULL column. It wins over the delegation link's. An
+/// account of another agent is refused.
+pub async fn create_on_instance(
+    conn: &DatabaseConnection,
+    folder_id: i32,
+    agent_type: AgentType,
+    agent_instance: Option<&AgentInstanceId>,
+    title: Option<String>,
+    git_branch: Option<String>,
+    delegation: Option<crate::acp::delegation::link::DelegationLink>,
+) -> Result<conversation::Model, DbError> {
     let kind = if delegation.is_some() {
         ConversationKind::Delegate
     } else {
         ConversationKind::Regular
     };
     create_inner(
-        conn, folder_id, agent_type, title, git_branch, delegation, kind, None,
+        conn,
+        folder_id,
+        agent_type,
+        title,
+        git_branch,
+        delegation,
+        kind,
+        None,
+        agent_instance,
     )
     .await
 }
@@ -188,7 +228,7 @@ pub async fn create_ask(
     git_branch: Option<String>,
 ) -> Result<conversation::Model, DbError> {
     let placement = prepare_ask(conn, parent_conversation_id, folder_id).await?;
-    insert_ask(conn, placement, agent_type, title, git_branch).await
+    insert_ask(conn, placement, agent_type, None, title, git_branch).await
 }
 
 /// Where an ask conversation goes, as [`create_ask`] settles it before the
@@ -255,12 +295,14 @@ pub async fn prepare_ask(
 }
 
 /// The second half of [`create_ask`]: writes the ask row where
-/// [`prepare_ask`] placed it. The row's first statement is the insert.
+/// [`prepare_ask`] placed it, on the account `agent_instance` (as
+/// [`create_on_instance`]). The row's first statement is the insert.
 #[codeg_macros::boxed_async]
 pub async fn insert_ask(
     conn: &DatabaseConnection,
     placement: AskPlacement,
     agent_type: AgentType,
+    agent_instance: Option<&AgentInstanceId>,
     title: Option<String>,
     git_branch: Option<String>,
 ) -> Result<conversation::Model, DbError> {
@@ -278,6 +320,7 @@ pub async fn insert_ask(
         None,
         ConversationKind::Ask,
         Some(root_id),
+        agent_instance,
     )
     .await?;
     // The same race against the chat folder's retirement: a retirement that
@@ -303,21 +346,40 @@ async fn create_inner(
     // The row an ask (or check) conversation hangs off; ignored when
     // `delegation` is set (a delegation child's parent comes from its link).
     ask_parent_id: Option<i32>,
+    // The account the row runs on, written with it; `None` takes the
+    // delegation link's, else the default one.
+    agent_instance: Option<&AgentInstanceId>,
 ) -> Result<conversation::Model, DbError> {
+    if let Some(instance) = agent_instance {
+        if instance.kind() != agent_type {
+            return Err(DbError::Validation(format!(
+                "{instance} is not an instance of {agent_type}"
+            )));
+        }
+    }
     let at_str = serde_json::to_value(agent_type)
         .ok()
         .and_then(|v| v.as_str().map(String::from))
         .unwrap_or_default();
     let now = Utc::now();
-    let (parent_id, parent_tool_use_id, delegation_call_id, assistant) = match delegation {
-        Some(link) => (
-            Some(link.parent_conversation_id),
-            Some(link.parent_tool_use_id),
-            Some(link.delegation_call_id),
-            link.assistant,
-        ),
-        None => (ask_parent_id, None, None, None),
-    };
+    let (parent_id, parent_tool_use_id, delegation_call_id, assistant, link_instance) =
+        match delegation {
+            Some(link) => (
+                Some(link.parent_conversation_id),
+                Some(link.parent_tool_use_id),
+                Some(link.delegation_call_id),
+                link.assistant,
+                link.agent_instance,
+            ),
+            None => (ask_parent_id, None, None, None, None),
+        };
+    // The added instance of this agent the row runs on; NULL is the default
+    // one.
+    let agent_instance = agent_instance
+        .cloned()
+        .or(link_instance)
+        .filter(|id| id.kind() == agent_type && !id.is_default())
+        .map(|id| id.to_string());
     let (assistant_id, bot_uid, assistant_snapshot) = match assistant {
         Some(a) => (
             a.id,
@@ -356,6 +418,8 @@ async fn create_inner(
         selector_state: Set(None),
         turn_ended_at: Set(None),
         read_through_at: Set(None),
+        agent_instance: Set(agent_instance),
+        instance_pinned: Set(false),
     };
     Ok(model.insert(conn).await?)
 }
@@ -1267,6 +1331,8 @@ struct CarriedOverRow {
     bot_uid: Option<String>,
     source: Option<String>,
     selector_state: Option<String>,
+    agent_instance: Option<String>,
+    instance_pinned: bool,
 }
 
 impl CarriedOverRow {
@@ -1316,6 +1382,10 @@ impl CarriedOverRow {
             // overwrites it afterwards with the selection the fork actually
             // inherited (`persist_fork_outcome`).
             selector_state: row.selector_state.clone(),
+            // Carried: the preserved history is in that agent instance's
+            // home, and stays on it.
+            agent_instance: row.agent_instance.clone(),
+            instance_pinned: row.instance_pinned,
             // Carried: the preserved history belongs to the same ask, so it
             // stays under its main conversation instead of surfacing in the
             // sidebar.
@@ -1357,6 +1427,8 @@ impl CarriedOverRow {
             // conversation from before read state — only the live row nags.
             turn_ended_at: Set(None),
             read_through_at: Set(None),
+            agent_instance: Set(self.agent_instance),
+            instance_pinned: Set(self.instance_pinned),
         }
     }
 }
@@ -1815,12 +1887,18 @@ fn conv_to_summary(r: conversation::Model) -> DbConversationSummary {
         .ok()
         .and_then(|v| v.as_str().map(String::from))
         .unwrap_or_else(|| format!("{:?}", r.status));
+    let agent_type = parse_agent_type(&r.agent_type);
+    let agent_instance = r
+        .agent_instance
+        .as_deref()
+        .and_then(|raw| raw.parse::<codeg_protocol::agent::AgentInstanceId>().ok())
+        .filter(|instance| instance.kind() == agent_type);
     DbConversationSummary {
         id: r.id,
         folder_id: r.folder_id,
         title: r.title,
         title_locked: r.title_locked,
-        agent_type: parse_agent_type(&r.agent_type),
+        agent_type,
         status,
         kind: r.kind.clone(),
         model: r.model,
@@ -1846,6 +1924,7 @@ fn conv_to_summary(r: conversation::Model) -> DbConversationSummary {
         assistant_id: r.assistant_id,
         bot_uid: r.bot_uid,
         source: r.source,
+        agent_instance,
         // Backfilled by `fill_summary_extras`, like `child_count`.
         tag_ids: Vec::new(),
     }
@@ -2502,6 +2581,102 @@ mod tests {
     use crate::acp::delegation::link::DelegationLink;
     use crate::db::test_helpers::{fresh_in_memory_db, seed_folder};
 
+    /// A conversation started on an account carries it from the insert;
+    /// the default one is the NULL column, the caller's wins over a
+    /// delegation link's, and an account of another agent is refused.
+    #[tokio::test]
+    async fn a_conversation_is_written_with_the_account_it_starts_on() {
+        let db = fresh_in_memory_db().await;
+        let folder = seed_folder(&db, "/tmp/codeg-create-on-instance").await;
+        let work: AgentInstanceId = "codex@work".parse().unwrap();
+        let default = AgentInstanceId::default_for(AgentType::Codex);
+
+        let on_work = create_on_instance(
+            &db.conn,
+            folder,
+            AgentType::Codex,
+            Some(&work),
+            None,
+            None,
+            None,
+        )
+        .await
+        .expect("on work");
+        assert_eq!(on_work.agent_instance.as_deref(), Some("codex@work"));
+        assert_eq!(on_work.kind, ConversationKind::Regular);
+        for instance in [Some(&default), None] {
+            let row = create_on_instance(
+                &db.conn,
+                folder,
+                AgentType::Codex,
+                instance,
+                None,
+                None,
+                None,
+            )
+            .await
+            .expect("on default");
+            assert_eq!(row.agent_instance, None);
+        }
+
+        let parent = create(&db.conn, folder, AgentType::Codex, None, None)
+            .await
+            .expect("parent");
+        let child = create_on_instance(
+            &db.conn,
+            folder,
+            AgentType::Codex,
+            Some(&work),
+            None,
+            None,
+            Some(DelegationLink {
+                parent_conversation_id: parent.id,
+                parent_tool_use_id: "tu-account".into(),
+                delegation_call_id: "call-account".into(),
+                assistant: None,
+                agent_instance: Some("codex@other".parse().unwrap()),
+            }),
+        )
+        .await
+        .expect("child");
+        assert_eq!(child.kind, ConversationKind::Delegate);
+        assert_eq!(child.agent_instance.as_deref(), Some("codex@work"));
+
+        let segment = create_personal(&db.conn, folder, AgentType::Codex, Some(&work), None)
+            .await
+            .expect("segment");
+        assert_eq!(segment.agent_instance.as_deref(), Some("codex@work"));
+        let placement = prepare_ask(&db.conn, parent.id, folder)
+            .await
+            .expect("placement");
+        let ask = insert_ask(
+            &db.conn,
+            placement,
+            AgentType::Codex,
+            Some(&work),
+            None,
+            None,
+        )
+        .await
+        .expect("ask");
+        assert_eq!(ask.agent_instance.as_deref(), Some("codex@work"));
+
+        let claude: AgentInstanceId = "claude_code@work".parse().unwrap();
+        assert!(matches!(
+            create_on_instance(
+                &db.conn,
+                folder,
+                AgentType::Codex,
+                Some(&claude),
+                None,
+                None,
+                None,
+            )
+            .await,
+            Err(DbError::Validation(_))
+        ));
+    }
+
     #[tokio::test]
     async fn a_check_is_created_under_the_conversation_it_checks_until_converted() {
         let db = fresh_in_memory_db().await;
@@ -2512,9 +2687,17 @@ mod tests {
         let ask = create_ask(&db.conn, main.id, folder, AgentType::Codex, None, None)
             .await
             .expect("ask");
-        let check = create_check(&db.conn, main.id, folder, AgentType::Codex, None, None)
-            .await
-            .expect("check");
+        let check = create_check(
+            &db.conn,
+            main.id,
+            folder,
+            AgentType::Codex,
+            None,
+            None,
+            None,
+        )
+        .await
+        .expect("check");
         assert_eq!(check.kind, ConversationKind::Check);
         assert_eq!(check.parent_id, Some(main.id));
         assert_eq!(
@@ -2565,9 +2748,17 @@ mod tests {
             .await
             .expect("main");
         soft_delete(&db.conn, main.id).await.expect("delete");
-        let check = create_check(&db.conn, main.id, folder, AgentType::Codex, None, None)
-            .await
-            .expect("check");
+        let check = create_check(
+            &db.conn,
+            main.id,
+            folder,
+            AgentType::Codex,
+            None,
+            None,
+            None,
+        )
+        .await
+        .expect("check");
         assert_eq!(
             (check.kind, check.parent_id),
             (ConversationKind::Check, Some(main.id))
@@ -2664,7 +2855,7 @@ mod tests {
     async fn asking_from_an_ask_links_to_the_main_conversation() {
         let db = fresh_in_memory_db().await;
         let folder = seed_folder(&db, "/tmp/codeg-ask-nested").await;
-        let main = create_chat(&db.conn, folder, AgentType::ClaudeCode, None, None)
+        let main = create_chat(&db.conn, folder, AgentType::ClaudeCode, None, None, None)
             .await
             .expect("main");
         let first = create_ask(&db.conn, main.id, folder, AgentType::ClaudeCode, None, None)
@@ -2708,7 +2899,7 @@ mod tests {
             .exec(&db.conn)
             .await
             .expect("make chat folder");
-        let main = create_chat(&db.conn, chat, AgentType::ClaudeCode, None, None)
+        let main = create_chat(&db.conn, chat, AgentType::ClaudeCode, None, None, None)
             .await
             .expect("main");
         let in_chat = create_ask(&db.conn, main.id, chat, AgentType::ClaudeCode, None, None)
@@ -2768,7 +2959,7 @@ mod tests {
             .exec(&db.conn)
             .await
             .expect("make chat folder");
-        let main = create_chat(&db.conn, chat, AgentType::ClaudeCode, None, None)
+        let main = create_chat(&db.conn, chat, AgentType::ClaudeCode, None, None, None)
             .await
             .expect("main");
         // In use: the retirement is refused in the same statement.
@@ -2871,6 +3062,7 @@ mod tests {
             parent_tool_use_id: "tu-1".into(),
             delegation_call_id: "call-1".into(),
             assistant: None,
+            agent_instance: None,
         };
         let child = create_with_delegation(
             conn,
@@ -2963,6 +3155,7 @@ mod tests {
                 parent_tool_use_id: "tu-1".into(),
                 delegation_call_id: "call-1".into(),
                 assistant: None,
+                agent_instance: None,
             }),
         )
         .await
@@ -2978,6 +3171,7 @@ mod tests {
                 parent_tool_use_id: "tu-2".into(),
                 delegation_call_id: "call-2".into(),
                 assistant: None,
+                agent_instance: None,
             }),
         )
         .await
@@ -3027,6 +3221,7 @@ mod tests {
             parent_tool_use_id: "tu-2".into(),
             delegation_call_id: "call-2".into(),
             assistant: None,
+            agent_instance: None,
         };
         create_with_delegation(
             &db.conn,
@@ -4713,6 +4908,7 @@ mod tests {
                 parent_tool_use_id: "tu-activity".into(),
                 delegation_call_id: "call-activity".into(),
                 assistant: None,
+                agent_instance: None,
             }),
         )
         .await
@@ -4758,7 +4954,7 @@ mod tests {
             .expect("regular");
         assert_eq!(regular.kind, ConversationKind::Regular);
 
-        let chat = create_chat(&db.conn, folder_id, AgentType::ClaudeCode, None, None)
+        let chat = create_chat(&db.conn, folder_id, AgentType::ClaudeCode, None, None, None)
             .await
             .expect("chat");
         assert_eq!(chat.kind, ConversationKind::Chat);
@@ -4774,6 +4970,7 @@ mod tests {
                 parent_tool_use_id: "tu-kind".into(),
                 delegation_call_id: "call-kind".into(),
                 assistant: None,
+                agent_instance: None,
             }),
         )
         .await
@@ -4862,7 +5059,7 @@ mod tests {
         }
         // Rows only one of the two lists shows, or neither.
         let (parent, _child) = seed_parent_with_child(&db.conn, folder).await;
-        create_personal(&db.conn, folder, AgentType::ClaudeCode, None)
+        create_personal(&db.conn, folder, AgentType::ClaudeCode, None, None)
             .await
             .expect("personal");
         let looped = create(&db.conn, folder, AgentType::ClaudeCode, None, None)
@@ -4994,6 +5191,7 @@ mod tests {
                 parent_tool_use_id: "tu-2".into(),
                 delegation_call_id: "call-2".into(),
                 assistant: None,
+                agent_instance: None,
             }),
         )
         .await
@@ -5011,6 +5209,7 @@ mod tests {
                 parent_tool_use_id: "tu-3".into(),
                 delegation_call_id: "call-3".into(),
                 assistant: None,
+                agent_instance: None,
             }),
         )
         .await
@@ -5056,9 +5255,16 @@ mod tests {
         .expect("chat folder")
         .id;
         let to = seed_folder(&db, "/tmp/codeg-move-chat-to").await;
-        let chat = create_chat(&db.conn, chat_folder, AgentType::ClaudeCode, None, None)
-            .await
-            .expect("chat");
+        let chat = create_chat(
+            &db.conn,
+            chat_folder,
+            AgentType::ClaudeCode,
+            None,
+            None,
+            None,
+        )
+        .await
+        .expect("chat");
 
         let RelocateOutcome::Moved(rows) =
             tree_move(&db.conn, chat.id, to, "/tmp/codeg-move-chat-to").await
@@ -5210,9 +5416,17 @@ mod tests {
         let main = create(&db.conn, folder, AgentType::ClaudeCode, None, None)
             .await
             .expect("main");
-        let check = create_check(&db.conn, main.id, folder, AgentType::Codex, None, None)
-            .await
-            .expect("check");
+        let check = create_check(
+            &db.conn,
+            main.id,
+            folder,
+            AgentType::Codex,
+            None,
+            None,
+            None,
+        )
+        .await
+        .expect("check");
         // A fresh row: dropped once, with its folder and parent.
         assert_eq!(
             discard_unbound(&db.conn, check.id, None)

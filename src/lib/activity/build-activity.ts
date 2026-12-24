@@ -269,6 +269,9 @@ function collectSteps(
         return
       case "proposed-plan":
       case "turn-error":
+      case "notice":
+      case "segment-boundary":
+      case "continuation":
         steps.push(note(`note:${anchor}:${index}`, part))
         return
       case "reasoning": {

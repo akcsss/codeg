@@ -477,19 +477,6 @@ async fn get_folder_conversation_accepts_turn_window_params() {
         resp.status_code()
     );
 
-    // Turns page endpoint responds with the seam fields.
-    let resp = server
-        .post("/api/get_folder_conversation_turns")
-        .add_header("authorization", format!("Bearer {TEST_TOKEN}"))
-        .json(&json!({ "conversationId": conv_id, "beforeIndex": 10, "limit": 5 }))
-        .await;
-    assert_eq!(resp.status_code(), 200);
-    let body = resp.json::<Value>();
-    assert_eq!(body["turns_total"], 0);
-    assert_eq!(body["user_turns_before_offset"], 0);
-    assert!(body["prefix_hash"].is_string());
-    assert!(body["prefix_hash_before_index"].is_string());
-
     // The navigator's outline of the history above the window: the prefix it
     // covers fingerprints like the window's own prefix hash.
     let resp = server

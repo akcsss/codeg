@@ -2,10 +2,14 @@ import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { describe, it, expect, vi } from "vitest"
 import {
+  buildSessionFileDiff,
   extractReplyFileChanges,
   extractSessionFilesGrouped,
   warmTurnFileChanges,
 } from "./session-files"
+import { adaptTimelineTurn } from "./adapters/ai-elements-adapter"
+import { legacyTurnOfMessage } from "./adapters/timeline-turns"
+import type { Item } from "./agent-contract"
 import { isAddedFileDiff, isRemovedFileDiff } from "./file-path-display"
 import type { MessageTurn } from "./types"
 
@@ -506,5 +510,63 @@ describe("extractReplyFileChanges", () => {
       "/repo/src/a.ts",
       "/repo/src/b.ts",
     ])
+  })
+})
+
+describe("a call's structured changes", () => {
+  // A call whose arguments name no file (`apply_patch`'s patch text, an
+  // agent's own envelope) still says what it changed: the transcript's
+  // `changes`, which the turns the readers take carry along.
+  const items: Item[] = [
+    {
+      id: "u1",
+      turn_id: "t1",
+      status: "completed",
+      type: "user_message",
+      source: "prompt",
+      content: [{ type: "text", text: "fix it" }],
+    },
+    {
+      id: "e1",
+      turn_id: "t1",
+      status: "completed",
+      type: "tool_call",
+      name: "edit_file",
+      canonical: "edit",
+      input: {},
+      output: "{}",
+      changes: [
+        {
+          op: "update",
+          path: "/r/a.ts",
+          unified: "--- a/r/a.ts\n+++ b/r/a.ts\n@@ -1 +1 @@\n-old\n+new",
+        },
+      ],
+    },
+  ]
+  const turns = adaptTimelineTurn(
+    { key: "t1", turn: { turn_id: "t1", attempt: 1 }, items, live: false },
+    {
+      text: {
+        attachedResources: "Attached resources",
+        toolCallFailed: "Tool call failed",
+        pageHandoffName: () => "page",
+      },
+    }
+  ).map((message) => legacyTurnOfMessage(message, "t1"))
+
+  it("sums them into the reply's file summary", () => {
+    expect(
+      extractReplyFileChanges(turns).map(
+        ({ path, additions, deletions }) => [path, additions, deletions]
+      )
+    ).toEqual([["/r/a.ts", 1, 1]])
+  })
+
+  it("lists them under the prompt in the navigator", () => {
+    const [group] = extractSessionFilesGrouped(turns)
+    expect(group?.userTurnId).toBe("u1")
+    expect(group?.files.map((file) => file.path)).toEqual(["/r/a.ts"])
+    expect(buildSessionFileDiff(turns, "u1", "/r/a.ts")).toContain("+new")
   })
 })

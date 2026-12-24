@@ -92,6 +92,7 @@ import {
 } from "@/components/chat/conversation-context-bar"
 import { ComposerContextUsage } from "@/components/chat/composer-context-usage"
 import { ComposerConnectionStatus } from "@/components/chat/composer-connection-status"
+import { ComposerAccountChip } from "@/components/chat/composer/composer-account"
 import { SessionSettingsPicker } from "@/components/chat/session-settings-picker"
 import type { ComposerAgentPicker } from "@/components/chat/settings-agent-rail"
 import {
@@ -354,13 +355,15 @@ const HELD_WHILE_RESPONDING_TOAST = "composer-held-while-responding"
  *  45% so the placeholder keeps room — and send. Open: the image strip (when
  *  there is one), the editor, then "+", the extensions' buttons, the chip
  *  (taking what room is left) and send. The extensions' buttons are in the
- *  same place in both, so they are on hand in either. */
+ *  same place in both, so they are on hand in either. The account chip, for
+ *  an agent with two accounts, stands after the settings chip; without one
+ *  its column takes no room. */
 const SHAPE_LINE = {
-  areas: '"plus ext editor capsule send"',
-  columns: "auto auto minmax(0,1fr) fit-content(45%) auto",
+  areas: '"plus ext editor capsule account send"',
+  columns: "auto auto minmax(0,1fr) fit-content(45%) auto auto",
 }
-const OPEN_COLUMNS = "auto auto minmax(0,1fr) auto"
-const OPEN_BUTTONS = "plus ext capsule send"
+const OPEN_COLUMNS = "auto auto minmax(0,1fr) auto auto"
+const OPEN_BUTTONS = "plus ext capsule account send"
 
 /** The "Space to use" pill after a suggested reply. */
 const SUGGESTION_PILL =
@@ -2797,6 +2800,14 @@ export function MessageInput({
                     slotStyle={{ gridArea: "capsule" }}
                   />
                 )}
+                {agentPicker?.account ? (
+                  <ComposerAccountChip
+                    agentType={agentType ?? null}
+                    account={agentPicker.account}
+                    iconOnly={chipIconOnly}
+                    style={{ gridArea: "account" }}
+                  />
+                ) : null}
                 <div
                   className={cn("flex", COMPOSER_CELL_GAP)}
                   style={{ gridArea: "send" }}

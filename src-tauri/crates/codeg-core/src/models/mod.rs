@@ -36,7 +36,7 @@ pub use chat_channel::{ChannelStatusInfo, ChatChannelInfo, ChatChannelMessageLog
 pub use conversation::{
     AgentConversationCount, AgentStats, ConversationBranchTag, ConversationDetail,
     ConversationSelection,
-    ConversationOutline, ConversationSummary, ConversationTagDetail, ConversationTurnsPage,
+    ConversationOutline, ConversationSummary, ConversationTagDetail,
     DbConversationDetail, DbConversationSummary, FolderInfo, ImportFolderOutcome, ImportResult,
     ImportSelectedResult, ScanFolder, ScanResult, ScanSession, ScanSessionStatus,
     SelectedSessionKey, SessionStats, SidebarData,

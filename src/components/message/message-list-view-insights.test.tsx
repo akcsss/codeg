@@ -17,11 +17,13 @@ import type {
   DbConversationDetail,
   MessageTurn,
 } from "@/lib/types"
+import { resetConversationRuntimeStore } from "@/stores/conversation-runtime-store"
+import { itemsOfLegacyTurn } from "@/lib/adapters/__fixtures__/legacy-turn"
 import {
-  resetConversationRuntimeStore,
-  useConversationRuntimeStore,
-  type ConversationRuntimeSession,
-} from "@/stores/conversation-runtime-store"
+  fixtureTranscript,
+  runtimeSession,
+  seedRuntimeSessions,
+} from "./__fixtures__/runtime-session"
 import {
   demandTranscriptNav,
   useTranscriptInsightsStore,
@@ -51,7 +53,6 @@ vi.mock("@/stores/personal-agent-roster-store", async (importOriginal) => ({
 }))
 vi.mock("@/lib/api", () => ({
   getFolderConversation: vi.fn(),
-  getFolderConversationTurns: vi.fn(),
   getFolderConversationOutline: vi.fn(() => new Promise(() => {})),
   // The transcript's image scope holds them even without a folder.
   readFileBase64: vi.fn(),
@@ -192,38 +193,30 @@ function detail(
   }
 }
 
+/** Each round (a user message and its reply) is a finished turn. */
+const ROUNDS = [
+  { turnId: "t1", turns: TURNS.slice(0, 2) },
+  { turnId: "t2", turns: TURNS.slice(2) },
+]
+
 function seed(over: Partial<DbConversationDetail> = {}): void {
-  const session: ConversationRuntimeSession = {
-    conversationId: CID,
-    externalId: "ext-1",
-    dbConversationId: CID,
-    detail: detail(over),
-    detailLoading: false,
-    detailError: null,
-    acpLoadError: null,
-    localTurns: [],
-    backgroundTurns: [],
-    pendingBackgroundSettlements: [],
-    pendingCancelledTurnReports: null,
-    optimisticTurns: [],
-    liveMessage: null,
-    syncState: "idle",
-    activeTurnToken: null,
-    lastTurnOwned: false,
-    liveOwnsActiveTurn: false,
-    delegationKickoffText: null,
-    sessionStats: null,
-    historyAssistantBaseline: null,
-    batchBoundaryIndex: null,
-    batchBoundaryPrefixHash: null,
-    loadingOlderTurns: false,
-    olderTurnsPrependEpoch: 0,
-    pendingOutOfTurnContent: false,
-    pendingCleanup: false,
-  }
-  useConversationRuntimeStore.setState({
-    byConversationId: new Map([[CID, session]]),
-  })
+  seedRuntimeSessions(
+    runtimeSession(CID, {
+      externalId: "ext-1",
+      // The row (and, windowed, what lies above the loaded window).
+      detail: detail(over),
+      transcript: fixtureTranscript(
+        ROUNDS.map(({ turnId }) => ({
+          turn_id: turnId,
+          attempt: 1,
+          stop_reason: "end_turn" as const,
+        })),
+        ROUNDS.flatMap(({ turnId, turns }) =>
+          turns.flatMap((turn) => itemsOfLegacyTurn(turn, { turnId }))
+        )
+      ),
+    })
+  )
 }
 
 function renderTranscript(insightsInSidebar: boolean) {
@@ -331,7 +324,9 @@ describe("MessageListView insights", () => {
     expect(published()?.nav.running).toEqual({ turnId: "u2" })
   })
 
-  it("counts the messages above a loaded window", () => {
+  it("lists only the loaded window's messages, by their transcript items", () => {
+    // The row's own window (records, not transcript turns) is not the
+    // transcript's paging, so it adds nothing to the navigator.
     seed({
       turns_offset: 6,
       turns_total: 10,
@@ -339,7 +334,16 @@ describe("MessageListView insights", () => {
       user_turns_before_offset: 3,
     })
     renderTranscript(true)
-    expect(published()?.nav.count).toBe(5)
+    act(() => {
+      demandTranscriptNav(CID)
+    })
+    const nav = published()?.nav
+    expect(nav?.count).toBe(2)
+    expect(nav?.earlier).toBeNull()
+    expect(nav?.entries.map((entry) => entry.turnId)).toEqual(["u1", "u2"])
+    expect(nav?.entries.every((entry) => entry.threadIndex != null)).toBe(
+      true
+    )
   })
 
   it("follows the message the transcript shows while the rows are wanted", () => {

@@ -146,7 +146,7 @@ pub async fn handle_attach(
         subscription_id: subscription_id.clone(),
         connection_id: connection_id.clone(),
         snapshot: Box::new(s.to_snapshot()),
-        event_seq: s.event_seq,
+        event_seq: s.client_seq(),
     };
 
     let initial_msg = match since_seq {
@@ -154,7 +154,7 @@ pub async fn handle_attach(
             metrics.snapshot_cold_count.fetch_add(1, Ordering::Relaxed);
             snapshot_msg()
         }
-        Some(cursor) if cursor >= s.event_seq => {
+        Some(cursor) if cursor >= s.client_seq() => {
             // Cursor at-or-past head — treat as fresh attach. Doesn't bump
             // `snapshot_fallback_count` because there's no gap-too-large
             // semantic; this is just a defensive equivalent of cold start.

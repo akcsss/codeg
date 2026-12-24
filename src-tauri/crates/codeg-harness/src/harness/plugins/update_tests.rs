@@ -1,6 +1,6 @@
 //! Updates, changes of mode, switching off and on, and repairs, end to end
 //! on the install tests' fixture (the stand-in SpaceRing, Codeg's skill
-//! store, the plugin store, fake Claude Code and Codex wrappers, OpenCode by
+//! store, the plugin store, a fake `claude` and `codex`, OpenCode by
 //! its config files). design §13: the mixed-mode update, consent again,
 //! Codeg's suspension lifted only by an update, the Experts links taken and
 //! given back, a failure midway undone on every agent.
